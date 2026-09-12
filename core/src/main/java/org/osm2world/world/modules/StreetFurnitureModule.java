@@ -31,9 +31,11 @@ import static org.osm2world.world.modules.common.WorldModuleParseUtil.*;
 import java.time.LocalTime;
 import java.util.*;
 
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 import org.osm2world.conversion.O2WConfig;
+import org.osm2world.map_data.data.MapArea;
 import org.osm2world.map_data.data.MapNode;
 import org.osm2world.map_data.data.MapWaySegment;
 import org.osm2world.map_data.data.TagSet;
@@ -61,10 +63,7 @@ import org.osm2world.scene.texcoord.MapBasedTexCoordFunction;
 import org.osm2world.util.platform.image.ImageUtil;
 import org.osm2world.world.attachment.AttachmentConnector;
 import org.osm2world.world.attachment.AttachmentSurface;
-import org.osm2world.world.data.NoOutlineNodeWorldObject;
-import org.osm2world.world.data.NodeModelInstance;
-import org.osm2world.world.data.NodeWorldObject;
-import org.osm2world.world.data.ProceduralWorldObject;
+import org.osm2world.world.data.*;
 import org.osm2world.world.modules.common.AbstractModule;
 
 /**
@@ -140,6 +139,9 @@ public class StreetFurnitureModule extends AbstractModule {
 				&& (node.getTags().contains("recycling_type", "container"))) {
 			node.addRepresentation(new RecyclingContainer(node));
 		}
+		if (node.getTags().contains("man_made", "street_cabinet")) {
+			node.addRepresentation(new NodeStreetCabinet(node));
+		}
 		if (node.getTags().contains("emergency", "fire_hydrant")
 				&& node.getTags().contains("fire_hydrant:type", "pillar")) {
 			node.addRepresentation(new FireHydrant(node));
@@ -150,6 +152,19 @@ public class StreetFurnitureModule extends AbstractModule {
 		if (node.getTags().contains("tourism", "information")
 				&& node.getTags().contains("information", "board")) {
 			node.addRepresentation(new Board(node));
+		}
+		if (node.getTags().contains("man_made", "obelisk")) {
+			node.addRepresentation(new NodeObelisk(node));
+		}
+	}
+
+	@Override
+	protected void applyToArea(MapArea area) {
+		if (area.getTags().contains("man_made", "obelisk")) {
+			area.addRepresentation(new AreaObelisk(area));
+		}
+		if (area.getTags().contains("man_made", "street_cabinet")) {
+			area.addRepresentation(new AreaStreetCabinet(area));
 		}
 	}
 
@@ -278,15 +293,16 @@ public class StreetFurnitureModule extends AbstractModule {
 				if (flagMaterial != null) {
 					flag = new TexturedFlag(flagMaterial);
 				}
-			}
-
-			String countryCode = node.getTags().getValue("country");
-			if (flag == null && node.getTags().contains("flag:type", "national") && countryCode != null) {
-				Material countryFlagMaterial = buildTexturedFlagMaterial(countryCode);
-				if (countryFlagMaterial != null) {
-					flag = new TexturedFlag(countryFlagMaterial);
-				} else {
-					flag = NATIONAL_FLAGS.get(countryCode);
+			} else {
+				// resolve country codes (but only if no wikidata value is present, not even an unknown one)
+				String countryCode = node.getTags().getValue("country");
+				if (node.getTags().contains("flag:type", "national") && countryCode != null) {
+					Material countryFlagMaterial = buildTexturedFlagMaterial(countryCode);
+					if (countryFlagMaterial != null) {
+						flag = new TexturedFlag(countryFlagMaterial);
+					} else {
+						flag = NATIONAL_FLAGS.get(countryCode);
+					}
 				}
 			}
 
@@ -331,7 +347,8 @@ public class StreetFurnitureModule extends AbstractModule {
 		private @Nullable Material buildTexturedFlagMaterial(String flagId) {
 			Material material = config.mapStyle().resolveMaterial("FLAG_" + flagId);
 			Material flagcloth = FLAGCLOTH.get(config);
-			if (material != null && material.textureLayers().size() > 0 && flagcloth.textureLayers().size() > 0) {
+			if (material != null && material.textureLayers().size() > 0 && flagcloth.textureLayers().size() > 0
+					&& material.transparency() == Material.Transparency.FALSE) {
 				List<TextureLayer> textureLayers = new ArrayList<>(flagcloth.textureLayers());
 				TextureLayer flag0 = material.textureLayers().get(0);
 				TextureLayer cloth0 = flagcloth.textureLayers().get(0);
@@ -1633,6 +1650,83 @@ public class StreetFurnitureModule extends AbstractModule {
 
 	}
 
+	public interface StreetCabinet extends ProceduralWorldObject {
+
+		O2WConfig getConfig();
+		double getMinEle();
+		@Nonnull PolygonShapeXZ getOutlinePolygonXZ();
+
+		@Override
+		default void buildMeshesAndModels(Target target) {
+
+			target.setCurrentLodRange(LOD3, LOD4);
+
+			TagSet tags = getPrimaryMapElement().getTags();
+
+			Material material = getSurfaceMaterial(tags.getValue("material"), PLASTIC, getConfig());
+			Color color = parseColor(tags.getValue("colour"), CSS_COLORS, LIGHT_GRAY);
+			material = material.withColor(color);
+
+			double height = parseMeasure(tags.getValue("height"), 1.0);
+
+			SimplePolygonShapeXZ outline = getOutlinePolygonXZ().getOuter();
+			VectorXYZ base = outline.getCentroid().xyz(getMinEle());
+
+			var path = List.of(base, base.addY(0.95 * height), base.addY(0.95 * height), base.addY(height));
+			List<Double> scaleFactors = List.of(1.0, 1.0, 1.05, 1.05);
+
+			target.drawExtrudedShape(material, outline.shift(base.xz().invert()),
+					path, null, scaleFactors, EnumSet.of(END_CAP));
+
+		}
+
+	}
+
+	public final class NodeStreetCabinet extends NoOutlineNodeWorldObject implements StreetCabinet {
+
+		public NodeStreetCabinet(MapNode node) {
+			super(node);
+		}
+
+		@Override
+		public O2WConfig getConfig() {
+			return config;
+		}
+
+		@Override
+		public double getMinEle() {
+			return getBase().y;
+		}
+
+		public @Nonnull PolygonShapeXZ getOutlinePolygonXZ() {
+
+			TagSet tags = node.getTags();
+
+			// for street cabinets, the wiki unexpectedly documents direction as pointing in the length direction!
+			double direction = parseDirection(node.getTags(), 0);
+			double width = parseMeasure(tags.getValue("width"), 1.2);
+			double length = parseMeasure(tags.getValue("length"), 0.3);
+
+			var box = new AxisAlignedRectangleXZ(NULL_VECTOR, length, width);
+			return box.rotatedCW(direction).shift(getBase().xz());
+
+		}
+
+	}
+
+	public final class AreaStreetCabinet extends AbstractAreaWorldObject implements StreetCabinet {
+
+		public AreaStreetCabinet(MapArea area) {
+			super(area);
+		}
+
+		@Override
+		public O2WConfig getConfig() {
+			return config;
+		}
+
+	}
+
 	public final class PostBox extends NoOutlineNodeWorldObject implements ProceduralWorldObject {
 
 		private static enum Type {WALL, PILLAR}
@@ -1960,6 +2054,141 @@ public class StreetFurnitureModule extends AbstractModule {
 			target.drawColumn(WOOD.get(config), null,
 					supportBase,
 					1.5, 0.05, 0.05, false, true);
+		}
+
+	}
+
+	public interface Obelisk extends ProceduralWorldObject {
+
+		enum ObeliskSizeClass {
+
+			SMALL, MEDIUM, MONUMENTAL;
+
+			public double getDefaultHeight() {
+				return switch (this) {
+					case SMALL -> 0.8;
+					case MEDIUM -> 4.0;
+					case MONUMENTAL -> 8.0;
+				};
+			}
+
+			public static ObeliskSizeClass fromTags(TagSet tags) {
+				return switch (requireNonNullElse(tags.getValue("obelisk:size"), "none")) {
+					case "small" -> ObeliskSizeClass.SMALL;
+					case "medium" -> ObeliskSizeClass.MEDIUM;
+					default -> ObeliskSizeClass.MONUMENTAL;
+				};
+			}
+
+		}
+
+		O2WConfig getConfig();
+		VectorXYZ getBase();
+
+		ShapeXZ obeliskShape(double width, boolean hasBase);
+		ShapeXZ baseShape(double width);
+
+		@Override
+		default void buildMeshesAndModels(ProceduralWorldObject.Target target) {
+
+			TagSet tags = getPrimaryMapElement().getTags();
+
+			target.setCurrentLodRange(LOD2, LOD4);
+
+			String materialValue = requireNonNullElse(tags.getValue("obelisk:material"), tags.getValue("material"));
+			Material material = getConfig().mapStyle().resolveMaterial(materialValue, SANDSTONE);
+
+			ObeliskSizeClass size = ObeliskSizeClass.fromTags(tags);
+			Double totalHeight = parseHeight(tags);
+			Double obeliskHeight = parseMeasure(tags.getValue("obelisk:height"));
+
+			if (obeliskHeight == null) {
+				totalHeight = totalHeight != null ? totalHeight : size.getDefaultHeight();
+				obeliskHeight = totalHeight;
+			} else if (totalHeight == null) {
+				totalHeight = obeliskHeight;
+			}
+
+			double baseHeight = totalHeight - obeliskHeight;
+
+			double width = 0.1 * obeliskHeight;
+			boolean hasBase = (baseHeight > 0);
+
+			/* draw obelisk */
+			ShapeXZ obeliskShape = obeliskShape(width, hasBase);
+			List<VectorXYZ> obeliskPath = List.of(
+					getBase().addY(baseHeight),
+					getBase().addY(baseHeight + Math.max(0.7 * obeliskHeight, obeliskHeight - width)),
+					getBase().addY(totalHeight));
+			List<Double> scaleFactors = asList(1.0, 0.8, 0.0);
+			target.drawExtrudedShape(material, obeliskShape, obeliskPath, null, scaleFactors, null);
+
+			/* draw base */
+			if (hasBase) {
+				ShapeXZ baseShape = baseShape(width);
+				List<VectorXYZ> basePath = List.of(getBase(), getBase().addY(baseHeight));
+				target.drawExtrudedShape(material, baseShape, basePath, null, null, EnumSet.of(END_CAP));
+			}
+
+		}
+
+	}
+
+	public class NodeObelisk extends NoOutlineNodeWorldObject implements Obelisk {
+
+		public NodeObelisk(MapNode node) {
+			super(node);
+		}
+
+		@Override
+		public O2WConfig getConfig() {
+			return config;
+		}
+
+		@Override
+		public VectorXYZ getBase() {
+			return super.getBase();
+		}
+
+		@Override
+		public SimplePolygonShapeXZ obeliskShape(double width, boolean hasBase) {
+			double direction = parseDirection(node.getTags(), 0);
+			var box = new AxisAlignedRectangleXZ(NULL_VECTOR, width, width);
+			return box.rotatedCW(direction);
+		}
+
+		@Override
+		public SimpleClosedShapeXZ baseShape(double width) {
+			return obeliskShape(width, true).scale(2.0);
+		}
+
+	}
+
+	public class AreaObelisk extends AbstractAreaWorldObject implements Obelisk {
+
+		public AreaObelisk(MapArea area) {
+			super(area);
+		}
+
+		@Override
+		public O2WConfig getConfig() {
+			return config;
+		}
+
+		@Override
+		public VectorXYZ getBase() {
+			return area.getOuterPolygon().getCentroid().xyz(getMinEle());
+		}
+
+		@Override
+		public SimpleClosedShapeXZ obeliskShape(double width, boolean hasBase) {
+			SimpleClosedShapeXZ baseShape = baseShape(width);
+			return hasBase ? baseShape.scale(0.5) : baseShape;
+		}
+
+		@Override
+		public SimpleClosedShapeXZ baseShape(double width) {
+			return super.getOutlinePolygonXZ().getOuter().shift(getBase().xz().invert());
 		}
 
 	}
