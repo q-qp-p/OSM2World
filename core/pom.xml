@@ -59,7 +59,13 @@
 		<dependency>
 			<groupId>com.google.guava</groupId>
 			<artifactId>guava</artifactId>
-			<version>33.2.1-jre</version>
+			<version>33.7.1-jre</version>
+		</dependency>
+
+		<dependency>
+			<groupId>com.google.code.findbugs</groupId> <!-- for nullability annotations -->
+			<artifactId>jsr305</artifactId>
+			<version>3.0.2</version>
 		</dependency>
 
 		<dependency>
